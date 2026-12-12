@@ -37,8 +37,8 @@ resource "azurerm_subscription_policy_assignment" "tag" {
 
 # 2) No public IPs on NICs
 resource "azurerm_subscription_policy_assignment" "no_nic_pip" {
-  name                 = "deny-nic-public-ip"
-  display_name         = "Network interfaces should not have public IPs"
+  name                 = "lne3-deny-nic-public-ip" # "deny-nic-public-ip" already existed on this subscription
+  display_name         = "Network interfaces should not have public IPs (LNE3)"
   subscription_id      = local.sub_id
   policy_definition_id = data.azurerm_policy_definition.no_nic_public_ip.id
 }
