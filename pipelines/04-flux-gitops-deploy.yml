@@ -1,0 +1,76 @@
+# Q4/Q5 - GitOps deployment with Flux.
+# 1. Reads the DB credentials from Key Vault and stores them as a Kubernetes secret (never committed to git).
+# 2. Installs Flux (AKS extension) and points it at ./k8s/apps in this GitHub repo.
+#    From then on Flux keeps the cluster in sync with git: change a manifest, push, Flux applies it.
+# 3. Restarts the deployments so they pick up the newest :latest images.
+# 4. Proves that only the frontends reach the backend, and that the public URLs work.
+trigger:
+  branches: { include: [main] }
+  paths: { include: [k8s/*] }
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  - template: vars.yml
+
+steps:
+  - task: AzureCLI@2
+    displayName: Configure Flux GitOps
+    inputs:
+      azureSubscription: $(serviceConnection)
+      scriptType: pscore
+      scriptLocation: inlineScript
+      inlineScript: |
+        $ErrorActionPreference = 'Stop'
+        # The API server is private: commands run inside the cluster
+        function Invoke-Aks($command, $what) {
+          $r = az aks command invoke -g $(resourceGroup) -n $(aksName) --command $command -o json | ConvertFrom-Json
+          if ($r) { Write-Host $r.logs }
+          if (-not $r -or $r.exitCode -ne 0) { Write-Host "##[error]FAILED: $what"; exit 1 }
+        }
+        function Get-Secret($name) {
+          $v = az keyvault secret show --vault-name $(keyVaultName) -n $name --query value -o tsv
+          if ($LASTEXITCODE -or -not $v) { Write-Host "##[error]Cannot read $name from Key Vault"; exit 1 }
+          return $v
+        }
+        az extension add -n k8s-configuration --upgrade -y
+        az extension add -n k8s-extension --upgrade -y
+
+        # --- 1. DB secret from Key Vault -> Kubernetes secret ---
+        $h = Get-Secret 'pg-host'; $u = Get-Secret 'pg-admin-user'; $p = Get-Secret 'pg-admin-password'; $db = Get-Secret 'pg-database'
+        Invoke-Aks ("kubectl create namespace apps --dry-run=client -o yaml | kubectl apply -f - && " +
+          "kubectl -n apps create secret generic order-db --from-literal=PGHOST='$h' --from-literal=PGUSER='$u' " +
+          "--from-literal=PGPASSWORD='$p' --from-literal=PGDATABASE='$db' --dry-run=client -o yaml | kubectl apply -f -") 'create DB secret'
+
+        # --- 2. Flux configuration (GitRepository + Kustomization) ---
+        $repoUrl = "$(Build.Repository.Uri)"
+        $exists = az k8s-configuration flux list -g $(resourceGroup) -c $(aksName) -t managedClusters --query "[?name=='apps'].name" -o tsv
+        if (-not $exists) {
+          az k8s-configuration flux create -g $(resourceGroup) -c $(aksName) -t managedClusters `
+            -n apps --namespace flux-system --scope cluster `
+            -u $repoUrl --branch main --interval 1m `
+            --kustomization name=apps path=./k8s/apps prune=true sync_interval=1m
+        } else {
+          az k8s-configuration flux update -g $(resourceGroup) -c $(aksName) -t managedClusters -n apps -u $repoUrl --branch main
+        }
+        if ($LASTEXITCODE) { exit 1 }
+
+        # --- 3. Wait for Flux sync and roll out latest images ---
+        Start-Sleep -Seconds 60
+        Invoke-Aks 'kubectl -n apps rollout restart deployment order-service store-front store-admin && kubectl -n apps rollout status deployment --timeout=5m; rc=$?; kubectl get pods,svc,ingress,networkpolicy -n apps; kubectl get gitrepositories,kustomizations -A; kubectl get svc -n ingress-nginx; [ $rc -eq 0 ] || kubectl -n apps logs deploy/order-service --tail=30; exit $rc' 'deploy applications'
+
+        # --- 4. Proof ---
+        Write-Host '--- Backend restriction: Store Admin must reach it, any other pod must be blocked ---'
+        $fetch = 'wget -qO- -T 8 http://order-service:3000/health'
+        Invoke-Aks "kubectl -n apps exec deploy/store-admin -- $fetch" 'frontend -> backend'
+        Invoke-Aks "kubectl -n apps delete pod np-test --ignore-not-found; kubectl -n apps run np-test --image=$(acrName).azurecr.io/store-front:latest --restart=Never --command -- sleep 120 && kubectl -n apps wait --for=condition=Ready pod/np-test --timeout=90s && sleep 10 && if kubectl -n apps exec np-test -- $fetch; then echo 'NOT BLOCKED'; rc=1; else echo 'Blocked as expected'; rc=0; fi; kubectl -n apps delete pod np-test --now; exit `$rc" 'other pods must be blocked from the backend'
+
+        $r = az aks command invoke -g $(resourceGroup) -n $(aksName) --command 'kubectl get svc ingress-nginx-controller -n ingress-nginx -o jsonpath={.status.loadBalancer.ingress[0].ip}' -o json | ConvertFrom-Json
+        $ip = [regex]::Match("$($r.logs)", '\d+\.\d+\.\d+\.\d+').Value
+        if (-not $ip) { Write-Host '##[error]No public ingress IP - run pipeline 03 first'; exit 1 }
+        foreach ($path in '/store/', '/admin/', '/store/api/products') {
+          curl -sS -o /dev/null -w "%{http_code}  http://$ip$path\n" --fail --retry 10 --retry-delay 6 --retry-all-errors "http://$ip$path"
+          if ($LASTEXITCODE) { Write-Host "##[error]http://$ip$path does not answer"; exit 1 }
+        }
+        Write-Host "Store Front: http://$ip/store/    Store Admin: http://$ip/admin/"

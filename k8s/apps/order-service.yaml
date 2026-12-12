@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: order-service }
+  template:
+    metadata:
+      labels: { app: order-service }
+    spec:
+      containers:
+        - name: order-service
+          image: lnerb1212acr.azurecr.io/order-service:latest
+          imagePullPolicy: Always
+          ports: [{ containerPort: 3000 }]
+          env:
+            - { name: FASTIFY_ADDRESS, value: "0.0.0.0" }
+            - { name: PGSSLMODE, value: require }
+          envFrom: # PGHOST (private endpoint), PGUSER, PGPASSWORD, PGDATABASE: copied from Key Vault by pipeline 04
+            - secretRef: { name: order-db }
+          readinessProbe:
+            httpGet: { path: /health, port: 3000 }
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+---
+# ClusterIP only: not reachable from outside the cluster, and inside it only by the frontends (networkpolicy.yaml)
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-service
+spec:
+  selector: { app: order-service }
+  ports: [{ port: 3000, targetPort: 3000 }]

@@ -1,0 +1,33 @@
+# Q1 - Dockerize the 3 apps and push the images to Azure Container Registry
+trigger:
+  branches: { include: [main] }
+  paths: { include: [apps/*] }
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  - template: vars.yml
+
+jobs:
+  - job: build
+    strategy:
+      matrix:
+        store_front:   { image: store-front,   context: apps/store-front }
+        order_service: { image: order-service, context: apps/order-service }
+        store_admin:   { image: store-admin,   context: apps/store-admin }
+    steps:
+      - task: AzureCLI@2
+        displayName: Build and push $(image)
+        inputs:
+          azureSubscription: $(serviceConnection)
+          scriptType: pscore
+          scriptLocation: inlineScript
+          inlineScript: |
+            $ErrorActionPreference = 'Stop'
+            az acr login -n $(acrName)
+            $repo = "$(acrName).azurecr.io/$(image)"
+            docker build -t "${repo}:$(Build.BuildId)" -t "${repo}:latest" "$(context)"
+            if ($LASTEXITCODE) { exit 1 }
+            docker push "${repo}:$(Build.BuildId)"; docker push "${repo}:latest"
+            if ($LASTEXITCODE) { exit 1 }

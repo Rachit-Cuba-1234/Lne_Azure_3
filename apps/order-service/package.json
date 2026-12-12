@@ -1,0 +1,32 @@
+{
+  "name": "order-service",
+  "version": "1.0.0",
+  "description": "Order Service (orders + products) backed by PostgreSQL",
+  "main": "app.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "test": "tap \"test/**/*.test.js\"",
+    "start": "fastify start -l info app.js",
+    "dev": "fastify start -w -l info -P app.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@fastify/autoload": "^6.3.1",
+    "@fastify/cors": "^11.2.0",
+    "@fastify/sensible": "^6.0.4",
+    "fastify": "^5.12.7",
+    "fastify-cli": "^7.4.1",
+    "fastify-plugin": "^5.1.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "tap": "^21.6.2"
+  },
+  "tap": {
+    "allow-incomplete-coverage": true
+  }
+}

@@ -1,0 +1,67 @@
+# Q2 - Terraform: Azure Policy assignments + VNet, ACR, private AKS, PostgreSQL (+ db), Key Vault, private endpoints
+trigger:
+  branches: { include: [main] }
+  paths: { include: [terraform/*] }
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  - template: vars.yml
+
+steps:
+  - task: AzureCLI@2
+    displayName: Terraform init / plan / apply
+    inputs:
+      azureSubscription: $(serviceConnection)
+      scriptType: pscore
+      scriptLocation: inlineScript
+      addSpnToEnvironment: true
+      workingDirectory: terraform
+      inlineScript: |
+        $ErrorActionPreference = 'Stop'
+        $tags = 'Business Unit=LNE', 'Cost Centre=CC-1001'
+        function Check($step) { if ($LASTEXITCODE) { Write-Host "##[error]FAILED: $step"; exit 1 } }
+
+        # --- Register the Azure services this project uses (safe to repeat) ---
+        foreach ($p in 'Microsoft.Storage','Microsoft.Network','Microsoft.Compute','Microsoft.ContainerService',
+                       'Microsoft.ContainerRegistry','Microsoft.DBforPostgreSQL',
+                       'Microsoft.KeyVault','Microsoft.KubernetesConfiguration','Microsoft.PolicyInsights',
+                       'Microsoft.OperationalInsights','Microsoft.ManagedIdentity') {
+          az provider register -n $p --wait -o none; Check "register $p"
+        }
+
+        # --- Show what this subscription may use (helps when a size is refused; change sizes in vars.yml) ---
+        Write-Host 'vCPU quota (AKS needs 4):'
+        az vm list-usage -l $(location) --query "[?contains(localName,'Total Regional vCPUs') || contains(localName,'DSv5')].{name:localName,used:currentValue,limit:limit}" -o table
+        Write-Host 'Restrictions on $(aksVmSize) (empty = allowed):'
+        az vm list-skus -l $(location) --size $(aksVmSize) --query "[].restrictions[].reasonCode" -o tsv
+        $global:LASTEXITCODE = 0
+
+        # --- Remote state storage (bootstrapped by script, not by hand) ---
+        az group create -n $(tfStateRg) -l $(location) --tags $tags -o none; Check 'create state resource group'
+        az storage account create -n $(tfStateAccount) -g $(tfStateRg) -l $(location) --sku Standard_LRS --min-tls-version TLS1_2 --allow-blob-public-access false --tags $tags -o none
+        Check 'create state storage account (if the name is taken, change prefix - see README)'
+        $key = az storage account keys list -n $(tfStateAccount) -g $(tfStateRg) --query [0].value -o tsv; Check 'read storage key'
+        az storage container create -n tfstate --account-name $(tfStateAccount) --account-key $key -o none; Check 'create tfstate container'
+        $env:ARM_ACCESS_KEY = $key
+
+        # --- Install Terraform if the agent doesn't have it ---
+        if (-not (Get-Command terraform -ErrorAction SilentlyContinue)) {
+          curl -sSLo tf.zip https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_amd64.zip
+          unzip -o -q tf.zip -d $HOME/tfbin; $env:PATH = "$HOME/tfbin:" + $env:PATH
+        }
+
+        # --- Auth for the azurerm provider (works for workload-identity or secret based service connections) ---
+        $env:ARM_CLIENT_ID = $env:servicePrincipalId
+        $env:ARM_TENANT_ID = $env:tenantId
+        $env:ARM_SUBSCRIPTION_ID = az account show --query id -o tsv
+        if ($env:idToken) { $env:ARM_USE_OIDC = 'true'; $env:ARM_OIDC_TOKEN = $env:idToken }
+        else { $env:ARM_CLIENT_SECRET = $env:servicePrincipalKey }
+
+        terraform init -input=false -backend-config="resource_group_name=$(tfStateRg)" -backend-config="storage_account_name=$(tfStateAccount)" -backend-config="container_name=tfstate" -backend-config="key=lne.tfstate"
+        if ($LASTEXITCODE) { exit 1 }
+        terraform validate; if ($LASTEXITCODE) { exit 1 }
+        terraform plan -input=false -var "prefix=$(prefix)" -var "location=$(location)" -var "aks_vm_size=$(aksVmSize)" -var "pg_sku=$(pgSku)" -out tfplan; if ($LASTEXITCODE) { exit 1 }
+        terraform apply -input=false -auto-approve tfplan; if ($LASTEXITCODE) { exit 1 }
+        terraform output

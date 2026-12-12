@@ -1,0 +1,17 @@
+# The backend accepts traffic ONLY from the two frontend apps. Every other pod is blocked.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: order-service-allow-frontends-only
+spec:
+  podSelector:
+    matchLabels: { app: order-service }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: store-front }
+        - podSelector:
+            matchLabels: { app: store-admin }
+      ports:
+        - { protocol: TCP, port: 3000 }

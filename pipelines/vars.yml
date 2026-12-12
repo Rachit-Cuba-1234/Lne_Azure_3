@@ -1,0 +1,15 @@
+# Shared settings for all pipelines. Change the "lnerb1212" names ONLY if Azure says a name is already
+# taken (then also change the image names in k8s/apps/*.yaml).
+variables:
+  serviceConnection: azure-sc          # Azure Resource Manager service connection name (created in UI)
+  prefix: lnerb1212
+  location: centralindia
+  resourceGroup: lnerb1212-rg
+  aksName: lnerb1212-aks
+  acrName: lnerb1212acr
+  keyVaultName: lnerb1212-kv
+  tfStateRg: lnerb1212-tfstate-rg
+  tfStateAccount: lnerb1212tfstate
+  # If Azure says a size is not available / over quota, change it here (stay within D2*/B2*)
+  aksVmSize: Standard_D2s_v5
+  pgSku: GP_Standard_D2ds_v5

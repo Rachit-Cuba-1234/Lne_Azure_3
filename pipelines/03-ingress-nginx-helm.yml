@@ -1,0 +1,28 @@
+# Q3 - Deploy the NGINX ingress controller to the PRIVATE AKS cluster with Helm.
+# The API server has no public endpoint, so commands run inside the cluster via "az aks command invoke".
+trigger: none
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  - template: vars.yml
+
+steps:
+  - task: AzureCLI@2
+    displayName: helm upgrade --install ingress-nginx
+    inputs:
+      azureSubscription: $(serviceConnection)
+      scriptType: pscore
+      scriptLocation: inlineScript
+      inlineScript: |
+        $ErrorActionPreference = 'Stop'
+        $cmd = 'helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx && helm repo update && ' +
+               'helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx --namespace ingress-nginx --create-namespace ' +
+               '--version 4.15.1 --set controller.replicaCount=1 ' +
+               '--set controller.service.externalTrafficPolicy=Local ' +
+               '--set controller.service.annotations.service\.beta\.kubernetes\.io/azure-load-balancer-health-probe-request-path=/healthz ' +
+               '--wait --timeout 10m && kubectl get svc -n ingress-nginx'
+        $r = az aks command invoke -g $(resourceGroup) -n $(aksName) --command $cmd -o json | ConvertFrom-Json
+        $r.logs
+        if (-not $r -or $r.exitCode -ne 0) { Write-Host '##[error]Helm install failed (see log above)'; exit 1 }

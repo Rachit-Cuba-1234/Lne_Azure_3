@@ -1,0 +1,7 @@
+*.docx
+.terraform/
+*.tfstate*
+tfplan
+node_modules/
+__pycache__/
+CREDENTIALS.filled.md
