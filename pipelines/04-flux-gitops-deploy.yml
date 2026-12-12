@@ -34,8 +34,25 @@ steps:
           if ($LASTEXITCODE -or -not $v) { Write-Host "##[error]Cannot read $name from Key Vault"; exit 1 }
           return $v
         }
-        az extension add -n k8s-configuration --upgrade -y
-        az extension add -n k8s-extension --upgrade -y
+        # Uses the Azure REST API directly: the "az k8s-configuration" CLI add-on fails to install on the build agent
+        function Set-FluxResource($path, $properties) {
+          $aksId = az aks show -g $(resourceGroup) -n $(aksName) --query id -o tsv
+          if ($LASTEXITCODE) { exit 1 }
+          $url = "https://management.azure.com$aksId/providers/Microsoft.KubernetesConfiguration/${path}?api-version=2023-05-01"
+          $file = New-TemporaryFile
+          @{ properties = $properties } | ConvertTo-Json -Depth 10 | Set-Content $file
+          az rest --method put --url $url --body "@$file" -o none
+          if ($LASTEXITCODE) { Write-Host "##[error]FAILED: create $path"; exit 1 }
+          for ($i = 0; $i -lt 80; $i++) { # up to 20 minutes
+            $state = az rest --method get --url $url --query properties.provisioningState -o tsv
+            Write-Host "${path}: $state"
+            if ($state -eq 'Succeeded') { return }
+            if ($state -in 'Failed', 'Canceled') { break }
+            Start-Sleep -Seconds 15
+          }
+          az rest --method get --url $url -o json
+          Write-Host "##[error]FAILED: $path is '$state' (details above)"; exit 1
+        }
 
         # --- 1. DB secret from Key Vault -> Kubernetes secret ---
         $h = Get-Secret 'pg-host'; $u = Get-Secret 'pg-admin-user'; $p = Get-Secret 'pg-admin-password'; $db = Get-Secret 'pg-database'
@@ -43,18 +60,16 @@ steps:
           "kubectl -n apps create secret generic order-db --from-literal=PGHOST='$h' --from-literal=PGUSER='$u' " +
           "--from-literal=PGPASSWORD='$p' --from-literal=PGDATABASE='$db' --dry-run=client -o yaml | kubectl apply -f -") 'create DB secret'
 
-        # --- 2. Flux configuration (GitRepository + Kustomization) ---
-        $repoUrl = "$(Build.Repository.Uri)"
-        $exists = az k8s-configuration flux list -g $(resourceGroup) -c $(aksName) -t managedClusters --query "[?name=='apps'].name" -o tsv
-        if (-not $exists) {
-          az k8s-configuration flux create -g $(resourceGroup) -c $(aksName) -t managedClusters `
-            -n apps --namespace flux-system --scope cluster `
-            -u $repoUrl --branch main --interval 1m `
-            --kustomization name=apps path=./k8s/apps prune=true sync_interval=1m
-        } else {
-          az k8s-configuration flux update -g $(resourceGroup) -c $(aksName) -t managedClusters -n apps -u $repoUrl --branch main
+        # --- 2. Flux extension + configuration (GitRepository + Kustomization) ---
+        Set-FluxResource 'extensions/flux' @{
+          extensionType = 'microsoft.flux'; autoUpgradeMinorVersion = $true; releaseTrain = 'Stable'
+          scope = @{ cluster = @{ releaseNamespace = 'flux-system' } }
         }
-        if ($LASTEXITCODE) { exit 1 }
+        Set-FluxResource 'fluxConfigurations/apps' @{
+          scope = 'cluster'; namespace = 'flux-system'; sourceKind = 'GitRepository'
+          gitRepository = @{ url = "$(Build.Repository.Uri)"; repositoryRef = @{ branch = 'main' }; syncIntervalInSeconds = 60 }
+          kustomizations = @{ apps = @{ path = './k8s/apps'; prune = $true; syncIntervalInSeconds = 60 } }
+        }
 
         # --- 3. Wait for Flux sync and roll out latest images ---
         Start-Sleep -Seconds 60
