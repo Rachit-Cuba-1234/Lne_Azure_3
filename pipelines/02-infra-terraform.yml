@@ -20,7 +20,8 @@ steps:
       workingDirectory: terraform
       inlineScript: |
         $ErrorActionPreference = 'Stop'
-        $tags = 'Business Unit=LNE', 'Cost Centre=CC-1001'
+        # "Cost Center" (US spelling) is required by a policy that already existed on this subscription
+        $tags = 'Business Unit=LNE', 'Cost Centre=CC-1001', 'Cost Center=CC-1001'
         function Check($step) { if ($LASTEXITCODE) { Write-Host "##[error]FAILED: $step"; exit 1 } }
 
         # --- Register the Azure services this project uses (safe to repeat) ---

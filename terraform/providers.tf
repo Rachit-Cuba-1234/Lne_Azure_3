@@ -45,6 +45,7 @@ variable "tags" {
   default = {
     "Business Unit" = "LNE"
     "Cost Centre"   = "CC-1001"
+    "Cost Center"   = "CC-1001" # required by a policy that already existed on this subscription
   }
 }
 

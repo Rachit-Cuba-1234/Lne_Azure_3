@@ -22,6 +22,8 @@ steps:
                '--version 4.15.1 --set controller.replicaCount=1 ' +
                '--set controller.service.externalTrafficPolicy=Local ' +
                '--set controller.service.annotations.service\.beta\.kubernetes\.io/azure-load-balancer-health-probe-request-path=/healthz ' +
+               # Tags for the public IP that AKS creates (required by the subscription policies)
+               '--set-string "controller.service.annotations.service\.beta\.kubernetes\.io/azure-pip-tags=Business Unit=LNE\,Cost Centre=CC-1001\,Cost Center=CC-1001" ' +
                '--wait --timeout 10m && kubectl get svc -n ingress-nginx'
         $r = az aks command invoke -g $(resourceGroup) -n $(aksName) --command $cmd -o json | ConvertFrom-Json
         $r.logs
